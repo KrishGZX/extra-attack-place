@@ -265,13 +265,11 @@ ClangeMeMod& ClangeMeMod::instance() {
     return mod;
 }
 
-ClangeMeMod::ClangeMeMod() : mSelf(ll::mod::NativeMod::current()) {}
+ClangeMeMod::ClangeMeMod() : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool ClangeMeMod::load() {
     if (mConfigFile.has_value()) {
-        if (auto cfg = mConfigFile->load(); cfg.has_value()) {
-            mConfig = *cfg;
-        }
+        (void)mConfigFile->load();
     }
     g_enabled.store(mConfig.enabled, std::memory_order_release);
     g_showButton.store(mConfig.showButton, std::memory_order_release);
