@@ -1,9 +1,8 @@
-#include <pl/Mod.hpp>
+#include "mod/MyMod.h"
+
 #include <pl/ModMenu.hpp>
 #include <pl/memory/Hook.hpp>
 #include <pl/memory/Signature.hpp>
-
-#include <nlohmann/json.hpp>
 
 #include <android/log.h>
 #include <dlfcn.h>
@@ -13,13 +12,13 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
+
+namespace clange_me {
 
 namespace {
 
@@ -32,15 +31,6 @@ constexpr const char* kLogTag = "MouseClickMod";
 using NormalTickFn = void (*)(void*);
 NormalTickFn g_tickOriginal = nullptr;
 
-struct MenuSettings {
-    bool enabled = true;
-    bool showButton = true;
-    int leftKeybind = 0;   // 0 = unassigned, 1..512 = assigned key code
-    int rightKeybind = 0;  // 0 = unassigned, 1..512 = assigned key code
-};
-
-std::filesystem::path g_configPath;
-std::mutex g_configMutex;
 std::mutex g_menuMutex;
 
 std::atomic<bool> g_enabled{true};
@@ -54,7 +44,10 @@ std::atomic<bool> g_rightHeld{false};
 std::atomic<bool> g_leftTapQueued{false};
 std::atomic<bool> g_rightTapQueued{false};
 
-std::string g_modId;
+std::atomic<bool> g_stopWorker{false};
+std::thread g_worker;
+pl::memory::HookHandle g_tickHook;
+
 bool g_moduleRegistered = false;
 bool g_buttonsRegistered = false;
 
@@ -79,88 +72,7 @@ bool parseKeyCode(const std::string& text, int& outKey) {
     return true;
 }
 
-MenuSettings currentSettings() {
-    return {
-        g_enabled.load(std::memory_order_acquire),
-        g_showButton.load(std::memory_order_acquire),
-        g_leftKeybind.load(std::memory_order_acquire),
-        g_rightKeybind.load(std::memory_order_acquire),
-    };
-}
-
-void applySettings(const MenuSettings& s) {
-    g_enabled.store(s.enabled, std::memory_order_release);
-    g_showButton.store(s.showButton, std::memory_order_release);
-    g_leftKeybind.store(s.leftKeybind, std::memory_order_release);
-    g_rightKeybind.store(s.rightKeybind, std::memory_order_release);
-    if (!s.enabled) {
-        g_leftHeld.store(false, std::memory_order_release);
-        g_rightHeld.store(false, std::memory_order_release);
-    }
-}
-
-bool saveConfigToDisk() {
-    std::lock_guard lock(g_configMutex);
-    if (g_configPath.empty()) return false;
-    std::error_code ec;
-    std::filesystem::create_directories(g_configPath.parent_path(), ec);
-    if (ec) return false;
-
-    const auto tmp = g_configPath.parent_path() / "config.json.tmp";
-    {
-        std::ofstream out(tmp, std::ios::trunc);
-        if (!out) return false;
-        const auto s = currentSettings();
-        const nlohmann::json j = {
-            {"enabled", s.enabled},
-            {"showButton", s.showButton},
-            {"leftKeybind", s.leftKeybind},
-            {"rightKeybind", s.rightKeybind},
-        };
-        out << j.dump(2) << '\n';
-        out.flush();
-        if (!out) {
-            out.close();
-            std::filesystem::remove(tmp, ec);
-            return false;
-        }
-    }
-    std::filesystem::rename(tmp, g_configPath, ec);
-    if (ec) {
-        std::filesystem::remove(tmp, ec);
-        return false;
-    }
-    return true;
-}
-
-void loadConfigFromDisk() {
-    MenuSettings s;
-    std::error_code ec;
-    const bool existed = !g_configPath.empty() && std::filesystem::exists(g_configPath, ec);
-    if (existed) {
-        try {
-            std::ifstream in(g_configPath);
-            if (!in) throw std::runtime_error("cannot open config.json");
-            const auto j = nlohmann::json::parse(in, nullptr, true, true);
-            if (j.contains("enabled")) s.enabled = j.at("enabled").get<bool>();
-            if (j.contains("showButton")) s.showButton = j.at("showButton").get<bool>();
-            if (j.contains("leftKeybind")) {
-                const int k = j.at("leftKeybind").get<int>();
-                if (k >= 0 && k <= 512) s.leftKeybind = k;
-            }
-            if (j.contains("rightKeybind")) {
-                const int k = j.at("rightKeybind").get<int>();
-                if (k >= 0 && k <= 512) s.rightKeybind = k;
-            }
-        } catch (const std::exception& ex) {
-            logMessage(ANDROID_LOG_WARN, "Config reset due to invalid json: %s", ex.what());
-        }
-    }
-    applySettings(s);
-    if (!g_configPath.empty() && !existed) saveConfigToDisk();
-}
-
-// Call this helper from your key-press / key-release hook when a key code arrives.
+// Call this from your key-press / key-release hook when a key code arrives.
 void onAssignedKeyInput(int keyCode, bool isDown) {
     if (keyCode <= 0 || !g_enabled.load(std::memory_order_acquire)) return;
 
@@ -194,7 +106,6 @@ void onModuleToggle(std::string_view moduleId, bool enabled) {
         g_leftHeld.store(false, std::memory_order_release);
         g_rightHeld.store(false, std::memory_order_release);
     }
-    saveConfigToDisk();
 }
 
 void onConfigChanged(std::string_view moduleId, std::string_view key, std::string_view value) {
@@ -202,19 +113,16 @@ void onConfigChanged(std::string_view moduleId, std::string_view key, std::strin
     if (key == "showButton") {
         if (value != "true" && value != "false") return;
         g_showButton.store(value == "true", std::memory_order_release);
-        saveConfigToDisk();
         syncButtonsVisibility();
     } else if (key == "leftKeybind") {
         int keyCode = 0;
         if (!parseKeyCode(std::string(value), keyCode)) return;
         g_leftKeybind.store(keyCode, std::memory_order_release);
-        saveConfigToDisk();
         logMessage(ANDROID_LOG_INFO, "Left click keybind set to %d", keyCode);
     } else if (key == "rightKeybind") {
         int keyCode = 0;
         if (!parseKeyCode(std::string(value), keyCode)) return;
         g_rightKeybind.store(keyCode, std::memory_order_release);
-        saveConfigToDisk();
         logMessage(ANDROID_LOG_INFO, "Right click keybind set to %d", keyCode);
     }
 }
@@ -248,7 +156,6 @@ pl::modmenu::ButtonInfo makeClickButton(const char* buttonId, const char* label,
     info.buttonId = buttonId;
     info.moduleId = kModuleId;
     info.displayName = label;
-    info.modId = g_modId;
     info.behavior = pl::modmenu::ButtonBehavior::Hold;
     info.defaultVisible = g_showButton.load(std::memory_order_acquire);
     info.normalBgColor = 1;
@@ -295,107 +202,115 @@ void syncButtonsVisibility() {
     g_buttonsRegistered = leftOk || rightOk;
 }
 
-class MouseClickMod {
-public:
-    static MouseClickMod& instance() {
-        static MouseClickMod mod;
-        return mod;
-    }
-
-    bool load(pl::mod::ModContext& ctx) {
-        g_modId = std::string(ctx.getModId());
-        g_configPath = std::filesystem::path("/sdcard/Android/data") /
-                       "com.mojang.minecraftpe" / "files" / "games" / "com.mojang" /
-                       "levilamina" / g_modId / "config.json";
-        loadConfigFromDisk();
-        g_ready.store(false, std::memory_order_release);
-        m_stop.store(false, std::memory_order_release);
-
-        pl::modmenu::ModuleInfo modInfo;
-        modInfo.moduleId = kModuleId;
-        modInfo.displayName = kModuleId;
-        modInfo.modId = g_modId;
-        modInfo.onToggle = onModuleToggle;
-        modInfo.onConfigChanged = onConfigChanged;
-        g_moduleRegistered = pl::modmenu::registerModule(modInfo);
-        syncButtonsVisibility();
-
-        m_worker = std::thread(&MouseClickMod::attachWorker, this);
-        return true;
-    }
-
-    bool disable(pl::mod::ModContext&) {
-        shutdown();
-        return true;
-    }
-
-    bool unload(pl::mod::ModContext&) {
-        shutdown();
-        return true;
-    }
-
-private:
-    void attachWorker() {
-        bool mapped = false;
-        for (int waited = 0; waited < 60000 && !m_stop.load(std::memory_order_acquire);
-             waited += 100) {
-            void* engine = dlopen(kEngineName, RTLD_NOW | RTLD_NOLOAD);
-            if (engine) {
-                dlclose(engine);
-                mapped = true;
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+void attachWorker() {
+    bool mapped = false;
+    for (int waited = 0; waited < 60000 && !g_stopWorker.load(std::memory_order_acquire);
+         waited += 100) {
+        void* engine = dlopen(kEngineName, RTLD_NOW | RTLD_NOLOAD);
+        if (engine) {
+            dlclose(engine);
+            mapped = true;
+            break;
         }
-        if (!mapped || m_stop.load(std::memory_order_acquire)) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (!mapped || g_stopWorker.load(std::memory_order_acquire)) return;
 
-        constexpr const char* kTickSig =
-                "? ? ? FC ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? D1 54 D0 3B D5 F3 03 00 AA ? ? ? F9 ? ? ? F8 ? ? ? 39";
-        const std::vector<std::string> sigs{kTickSig};
-        const auto resolved = pl::memory::resolveSignatures(sigs, kEngineName);
-        const auto it = resolved.find(kTickSig);
-        if (it == resolved.end() || it->second == 0) {
-            logMessage(ANDROID_LOG_ERROR, "NormalTick signature not found");
-            return;
-        }
+    constexpr const char* kTickSig =
+            "? ? ? FC ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? D1 54 D0 3B D5 F3 03 00 AA ? ? ? F9 ? ? ? F8 ? ? ? 39";
+    const std::vector<std::string> sigs{kTickSig};
+    const auto resolved = pl::memory::resolveSignatures(sigs, kEngineName);
+    const auto it = resolved.find(kTickSig);
+    if (it == resolved.end() || it->second == 0) {
+        logMessage(ANDROID_LOG_ERROR, "NormalTick signature not found");
+        return;
+    }
 
-        m_tickHook = pl::memory::HookHandle(reinterpret_cast<void*>(it->second),
-                                            reinterpret_cast<void*>(tickDetour),
-                                            reinterpret_cast<void**>(&g_tickOriginal));
-        if (m_tickHook.installed() && g_tickOriginal) {
-            g_ready.store(true, std::memory_order_release);
-            logMessage(ANDROID_LOG_INFO, "MouseClickMod attached");
+    g_tickHook = pl::memory::HookHandle(reinterpret_cast<void*>(it->second),
+                                        reinterpret_cast<void*>(tickDetour),
+                                        reinterpret_cast<void**>(&g_tickOriginal));
+    if (g_tickHook.installed() && g_tickOriginal) {
+        g_ready.store(true, std::memory_order_release);
+        logMessage(ANDROID_LOG_INFO, "ClangeMeMod attached");
+    }
+}
+
+void stopAll() {
+    g_enabled.store(false, std::memory_order_release);
+    g_ready.store(false, std::memory_order_release);
+    g_leftHeld.store(false, std::memory_order_release);
+    g_rightHeld.store(false, std::memory_order_release);
+    g_stopWorker.store(true, std::memory_order_release);
+    if (g_worker.joinable()) g_worker.join();
+    g_tickHook.reset();
+    g_tickOriginal = nullptr;
+    {
+        std::lock_guard lock(g_menuMutex);
+        if (g_buttonsRegistered) {
+            pl::modmenu::unregisterButton(kLeftButtonId);
+            pl::modmenu::unregisterButton(kRightButtonId);
+            g_buttonsRegistered = false;
         }
     }
-
-    void shutdown() {
-        g_enabled.store(false, std::memory_order_release);
-        g_ready.store(false, std::memory_order_release);
-        g_leftHeld.store(false, std::memory_order_release);
-        g_rightHeld.store(false, std::memory_order_release);
-        m_stop.store(true, std::memory_order_release);
-        if (m_worker.joinable()) m_worker.join();
-        m_tickHook.reset();
-        g_tickOriginal = nullptr;
-        {
-            std::lock_guard lock(g_menuMutex);
-            if (g_buttonsRegistered) {
-                pl::modmenu::unregisterButton(kLeftButtonId);
-                pl::modmenu::unregisterButton(kRightButtonId);
-                g_buttonsRegistered = false;
-            }
-        }
-        if (g_moduleRegistered) {
-            pl::modmenu::unregisterModule(kModuleId);
-            g_moduleRegistered = false;
-        }
+    if (g_moduleRegistered) {
+        pl::modmenu::unregisterModule(kModuleId);
+        g_moduleRegistered = false;
     }
-
-    std::atomic<bool> m_stop{false};
-    std::thread m_worker;
-    pl::memory::HookHandle m_tickHook;
-};
+}
 
 } // namespace
 
-PL_REGISTER_MOD(MouseClickMod, MouseClickMod::instance())
+ClangeMeMod& ClangeMeMod::instance() {
+    static ClangeMeMod mod;
+    return mod;
+}
+
+ClangeMeMod::ClangeMeMod() : mSelf(ll::mod::NativeMod::current()) {}
+
+bool ClangeMeMod::load() {
+    if (mConfigFile.has_value()) {
+        if (auto cfg = mConfigFile->load(); cfg.has_value()) {
+            mConfig = *cfg;
+        }
+    }
+    g_enabled.store(mConfig.enabled, std::memory_order_release);
+    g_showButton.store(mConfig.showButton, std::memory_order_release);
+    if (mConfig.leftKeybind >= 0 && mConfig.leftKeybind <= 512) {
+        g_leftKeybind.store(mConfig.leftKeybind, std::memory_order_release);
+    }
+    if (mConfig.rightKeybind >= 0 && mConfig.rightKeybind <= 512) {
+        g_rightKeybind.store(mConfig.rightKeybind, std::memory_order_release);
+    }
+    return true;
+}
+
+bool ClangeMeMod::enable() {
+    g_enabled.store(true, std::memory_order_release);
+    g_ready.store(false, std::memory_order_release);
+    g_stopWorker.store(false, std::memory_order_release);
+
+    pl::modmenu::ModuleInfo modInfo;
+    modInfo.moduleId = kModuleId;
+    modInfo.displayName = kModuleId;
+    modInfo.onToggle = onModuleToggle;
+    modInfo.onConfigChanged = onConfigChanged;
+    g_moduleRegistered = pl::modmenu::registerModule(modInfo);
+    syncButtonsVisibility();
+
+    if (!g_worker.joinable()) {
+        g_worker = std::thread(attachWorker);
+    }
+    return true;
+}
+
+bool ClangeMeMod::disable() {
+    stopAll();
+    return true;
+}
+
+bool ClangeMeMod::unload() {
+    stopAll();
+    return true;
+}
+
+} // namespace clange_me
