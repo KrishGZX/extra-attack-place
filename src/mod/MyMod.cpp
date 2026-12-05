@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <exception>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -106,6 +107,7 @@ void onModuleToggle(std::string_view moduleId, bool enabled) {
         g_leftHeld.store(false, std::memory_order_release);
         g_rightHeld.store(false, std::memory_order_release);
     }
+    logMessage(ANDROID_LOG_INFO, "Module toggled: %s -> %d", kModuleId, enabled ? 1 : 0);
 }
 
 void onConfigChanged(std::string_view moduleId, std::string_view key, std::string_view value) {
@@ -152,10 +154,10 @@ void tickDetour(void* player) {
 }
 
 pl::modmenu::ButtonInfo makeClickButton(const char* buttonId, const char* label, bool isLeft) {
-    pl::modmenu::ButtonInfo info;
-    info.buttonId = buttonId;
+    pl::modmenu::ButtonInfo info{};
+    info.buttonId = buttonId ? buttonId : "";
     info.moduleId = kModuleId;
-    info.displayName = label;
+    info.displayName = label ? label : "";
     info.behavior = pl::modmenu::ButtonBehavior::Hold;
     info.defaultVisible = g_showButton.load(std::memory_order_acquire);
     info.normalBgColor = 1;
@@ -188,33 +190,48 @@ pl::modmenu::ButtonInfo makeClickButton(const char* buttonId, const char* label,
 void syncButtonsVisibility() {
     std::lock_guard lock(g_menuMutex);
     const bool show = g_showButton.load(std::memory_order_acquire);
-    if (!show) {
-        if (g_buttonsRegistered) {
-            pl::modmenu::unregisterButton(kLeftButtonId);
-            pl::modmenu::unregisterButton(kRightButtonId);
-            g_buttonsRegistered = false;
+    try {
+        if (!show) {
+            if (g_buttonsRegistered) {
+                pl::modmenu::unregisterButton(kLeftButtonId);
+                pl::modmenu::unregisterButton(kRightButtonId);
+                g_buttonsRegistered = false;
+            }
+            return;
         }
-        return;
+        if (g_buttonsRegistered) return;
+
+        logMessage(ANDROID_LOG_INFO, "Registering LMB/RMB buttons...");
+        const bool leftOk = pl::modmenu::registerButton(makeClickButton(kLeftButtonId, "LMB", true));
+        const bool rightOk = pl::modmenu::registerButton(makeClickButton(kRightButtonId, "RMB", false));
+        g_buttonsRegistered = leftOk || rightOk;
+        logMessage(ANDROID_LOG_INFO, "Buttons registered: left=%d right=%d", leftOk ? 1 : 0,
+                   rightOk ? 1 : 0);
+    } catch (const std::exception& e) {
+        logMessage(ANDROID_LOG_ERROR, "syncButtonsVisibility exception: %s", e.what());
+        g_buttonsRegistered = false;
+    } catch (...) {
+        logMessage(ANDROID_LOG_ERROR, "syncButtonsVisibility unknown exception");
+        g_buttonsRegistered = false;
     }
-    if (g_buttonsRegistered) return;
-    const bool leftOk = pl::modmenu::registerButton(makeClickButton(kLeftButtonId, "LMB", true));
-    const bool rightOk = pl::modmenu::registerButton(makeClickButton(kRightButtonId, "RMB", false));
-    g_buttonsRegistered = leftOk || rightOk;
 }
 
 void attachWorker() {
+    logMessage(ANDROID_LOG_INFO, "attachWorker started");
     bool mapped = false;
     for (int waited = 0; waited < 60000 && !g_stopWorker.load(std::memory_order_acquire);
          waited += 100) {
         void* engine = dlopen(kEngineName, RTLD_NOW | RTLD_NOLOAD);
         if (engine) {
-            dlclose(engine);
             mapped = true;
             break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    if (!mapped || g_stopWorker.load(std::memory_order_acquire)) return;
+    if (!mapped || g_stopWorker.load(std::memory_order_acquire)) {
+        logMessage(ANDROID_LOG_WARN, "attachWorker exited before engine map or stop requested");
+        return;
+    }
 
     constexpr const char* kTickSig =
             "? ? ? FC ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? D1 54 D0 3B D5 F3 03 00 AA ? ? ? F9 ? ? ? F8 ? ? ? 39";
@@ -232,6 +249,8 @@ void attachWorker() {
     if (g_tickHook.installed() && g_tickOriginal) {
         g_ready.store(true, std::memory_order_release);
         logMessage(ANDROID_LOG_INFO, "ClangeMeMod attached");
+    } else {
+        logMessage(ANDROID_LOG_ERROR, "Failed to install tick hook");
     }
 }
 
@@ -241,20 +260,30 @@ void stopAll() {
     g_leftHeld.store(false, std::memory_order_release);
     g_rightHeld.store(false, std::memory_order_release);
     g_stopWorker.store(true, std::memory_order_release);
-    if (g_worker.joinable()) g_worker.join();
-    g_tickHook.reset();
-    g_tickOriginal = nullptr;
-    {
-        std::lock_guard lock(g_menuMutex);
-        if (g_buttonsRegistered) {
-            pl::modmenu::unregisterButton(kLeftButtonId);
-            pl::modmenu::unregisterButton(kRightButtonId);
-            g_buttonsRegistered = false;
+    if (g_worker.joinable()) {
+        if (g_worker.get_id() == std::this_thread::get_id()) {
+            g_worker.detach();
+        } else {
+            g_worker.join();
         }
     }
-    if (g_moduleRegistered) {
-        pl::modmenu::unregisterModule(kModuleId);
-        g_moduleRegistered = false;
+    g_tickHook.reset();
+    g_tickOriginal = nullptr;
+    try {
+        {
+            std::lock_guard lock(g_menuMutex);
+            if (g_buttonsRegistered) {
+                pl::modmenu::unregisterButton(kLeftButtonId);
+                pl::modmenu::unregisterButton(kRightButtonId);
+                g_buttonsRegistered = false;
+            }
+        }
+        if (g_moduleRegistered) {
+            pl::modmenu::unregisterModule(kModuleId);
+            g_moduleRegistered = false;
+        }
+    } catch (...) {
+        logMessage(ANDROID_LOG_ERROR, "Exception during stopAll cleanup");
     }
 }
 
@@ -268,6 +297,7 @@ ClangeMeMod& ClangeMeMod::instance() {
 ClangeMeMod::ClangeMeMod() : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool ClangeMeMod::load() {
+    logMessage(ANDROID_LOG_INFO, "ClangeMeMod::load");
     if (mConfigFile.has_value()) {
         (void)mConfigFile->load();
     }
@@ -283,16 +313,28 @@ bool ClangeMeMod::load() {
 }
 
 bool ClangeMeMod::enable() {
+    logMessage(ANDROID_LOG_INFO, "ClangeMeMod::enable");
     g_enabled.store(true, std::memory_order_release);
     g_ready.store(false, std::memory_order_release);
     g_stopWorker.store(false, std::memory_order_release);
 
-    pl::modmenu::ModuleInfo modInfo;
-    modInfo.moduleId = kModuleId;
-    modInfo.displayName = kModuleId;
-    modInfo.onToggle = onModuleToggle;
-    modInfo.onConfigChanged = onConfigChanged;
-    g_moduleRegistered = pl::modmenu::registerModule(modInfo);
+    try {
+        pl::modmenu::ModuleInfo modInfo{};
+        modInfo.moduleId = kModuleId;
+        modInfo.displayName = kModuleId;
+        modInfo.onToggle = onModuleToggle;
+        modInfo.onConfigChanged = onConfigChanged;
+        logMessage(ANDROID_LOG_INFO, "Calling registerModule...");
+        g_moduleRegistered = pl::modmenu::registerModule(modInfo);
+        logMessage(ANDROID_LOG_INFO, "registerModule result: %d", g_moduleRegistered ? 1 : 0);
+    } catch (const std::exception& e) {
+        logMessage(ANDROID_LOG_ERROR, "registerModule exception: %s", e.what());
+        g_moduleRegistered = false;
+    } catch (...) {
+        logMessage(ANDROID_LOG_ERROR, "registerModule unknown exception");
+        g_moduleRegistered = false;
+    }
+
     syncButtonsVisibility();
 
     if (!g_worker.joinable()) {
@@ -302,11 +344,13 @@ bool ClangeMeMod::enable() {
 }
 
 bool ClangeMeMod::disable() {
+    logMessage(ANDROID_LOG_INFO, "ClangeMeMod::disable");
     stopAll();
     return true;
 }
 
 bool ClangeMeMod::unload() {
+    logMessage(ANDROID_LOG_INFO, "ClangeMeMod::unload");
     stopAll();
     return true;
 }
