@@ -1,30 +1,61 @@
+
 #pragma once
 
+#include <atomic>
 #include <optional>
+#include <string_view>
+
+#include <pl/Mod.hpp>
+#include <pl/Input.hpp>
+#include <pl/ModMenu.hpp>
 
 #include "mod/Config.h"
 
-#include <pl/Mod.hpp>
+namespace extra_attack_place {
 
-namespace clange_me {
+class ExtraAttackPlaceMod {
+public:
+    static ExtraAttackPlaceMod& instance();
 
-class ClangeMeMod {
-  public:
-    static ClangeMeMod &instance();
-
-    ClangeMeMod();
-
-    [[nodiscard]] ll::mod::NativeMod &getSelf() const { return mSelf; }
+    ExtraAttackPlaceMod();
 
     bool load();
     bool enable();
     bool disable();
     bool unload();
 
-  private:
-    ll::mod::NativeMod &mSelf;
-    ModConfig mConfig;
+private:
+    ll::mod::NativeMod* mSelf{nullptr};
+
+    ModConfig mConfig{};
+
     std::optional<pl::config::ConfigFile<ModConfig>> mConfigFile;
+
+    std::atomic<bool> mEnabled{false};
+
+    std::atomic<int> mAttackKey{0};
+    std::atomic<int> mPlaceKey{0};
+
+    bool registerMenu();
+    void saveConfig();
+
+    bool handleKeyInput(const pl::input::KeyEvent& event);
+
+    void performAttack();
+    void performPlace();
+
+    static bool onInput(const pl::input::KeyEvent& event);
+
+    static void onMenuToggle(
+        std::string_view moduleId,
+        bool enabled
+    );
+
+    static void onMenuConfigChanged(
+        std::string_view moduleId,
+        std::string_view key,
+        std::string_view value
+    );
 };
 
-} // namespace clange_me
+} // namespace extra_attack_place
