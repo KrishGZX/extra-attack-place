@@ -21,7 +21,7 @@ include(FetchContent)
 FetchContent_Declare(
     preloader_android
     GIT_REPOSITORY https://github.com/LiteLDev/preloader-android.git
-    GIT_TAG 0.2.2
+    GIT_TAG 92a5b2d49724ff76e66378b7b753373054fd7301
     SOURCE_SUBDIR cmake/preloader-sdk
 )
 
