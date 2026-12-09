@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <atomic>
@@ -17,12 +16,7 @@ class ExtraAttackPlaceMod {
 public:
     static ExtraAttackPlaceMod& instance();
 
-    ExtraAttackPlaceMod();
-
-    [[nodiscard]]
-    ll::mod::NativeMod& getSelf() const {
-        return mSelf;
-    }
+    ExtraAttackPlaceMod() = default;
 
     bool load();
     bool enable();
@@ -30,22 +24,19 @@ public:
     bool unload();
 
 private:
-    ll::mod::NativeMod& mSelf;
-
     ModConfig mConfig{};
 
     std::optional<pl::config::ConfigFile<ModConfig>> mConfigFile;
 
     std::atomic<bool> mEnabled{false};
-    std::atomic<int> mAttackKey{0};
-    std::atomic<int> mPlaceKey{0};
+    std::atomic<int> mAttackKey{152};
+    std::atomic<int> mPlaceKey{153};
 
     bool registerMenu();
     void saveConfig();
 
     bool handleKeyInput(const pl::input::KeyEvent& event);
 
-    void performAttack();
     void performPlace();
 
     static bool onInput(const pl::input::KeyEvent& event);
@@ -62,4 +53,4 @@ private:
     );
 };
 
-} // namespace extra_attack_place
+}
