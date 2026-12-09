@@ -2,11 +2,9 @@
 #include "mod/MyMod.h"
 
 #include <pl/ModMenu.hpp>
-#include <pl/Input.hpp>
 
 #include <android/log.h>
 
-#include <cstdlib>
 #include <string>
 
 namespace extra_attack_place {
@@ -14,30 +12,30 @@ namespace extra_attack_place {
 namespace {
 
 constexpr const char* TAG = "ExtraAttackPlace";
-
 constexpr const char* MODULE_ID = "extra_attack_place.main";
 
 constexpr int NUMPAD_8 = 152;
 constexpr int NUMPAD_9 = 153;
 
 void logInfo(const char* message) {
-    __android_log_print(ANDROID_LOG_INFO, TAG, "%s", message);
+    __android_log_print(
+        ANDROID_LOG_INFO,
+        TAG,
+        "%s",
+        message
+    );
 }
 
 }
 
-// --------------------------------------------------
 // Singleton
-// --------------------------------------------------
 
 ExtraAttackPlaceMod& ExtraAttackPlaceMod::instance() {
     static ExtraAttackPlaceMod mod;
     return mod;
 }
 
-// --------------------------------------------------
 // Constructor
-// --------------------------------------------------
 
 ExtraAttackPlaceMod::ExtraAttackPlaceMod()
     : mSelf(*ll::mod::NativeMod::current()) {
@@ -46,59 +44,33 @@ ExtraAttackPlaceMod::ExtraAttackPlaceMod()
     mPlaceKey.store(NUMPAD_9);
 }
 
-// --------------------------------------------------
 // Load
-// --------------------------------------------------
 
 bool ExtraAttackPlaceMod::load() {
-    logInfo("Extra Attack & Place loading");
+    logInfo("Loading Extra Attack & Place");
 
-    registerMenu();
-
-    pl::input::registerKeyCallback(
-        &ExtraAttackPlaceMod::onInput
-    );
-
-    return true;
+    return registerMenu();
 }
 
-// --------------------------------------------------
 // Enable
-// --------------------------------------------------
 
 bool ExtraAttackPlaceMod::enable() {
     mEnabled.store(true);
 
-    pl::modmenu::setModuleEnabled(
-        MODULE_ID,
-        true
-    );
-
     logInfo("Mod enabled");
-
     return true;
 }
 
-// --------------------------------------------------
 // Disable
-// --------------------------------------------------
 
 bool ExtraAttackPlaceMod::disable() {
     mEnabled.store(false);
 
-    pl::modmenu::setModuleEnabled(
-        MODULE_ID,
-        false
-    );
-
     logInfo("Mod disabled");
-
     return true;
 }
 
-// --------------------------------------------------
 // Unload
-// --------------------------------------------------
 
 bool ExtraAttackPlaceMod::unload() {
     mEnabled.store(false);
@@ -106,13 +78,10 @@ bool ExtraAttackPlaceMod::unload() {
     pl::modmenu::unregisterModule(MODULE_ID);
 
     logInfo("Mod unloaded");
-
     return true;
 }
 
-// --------------------------------------------------
 // Mod Menu
-// --------------------------------------------------
 
 bool ExtraAttackPlaceMod::registerMenu() {
 
@@ -122,7 +91,7 @@ bool ExtraAttackPlaceMod::registerMenu() {
     );
 
     builder
-        .description("Keyboard keybind settings")
+        .description("Attack and Place keyboard keybinds")
         .modId("extra_attack_place")
         .defaultEnabled(true)
 
@@ -142,6 +111,7 @@ bool ExtraAttackPlaceMod::registerMenu() {
 
         .onToggle(onMenuToggle)
         .onConfigChanged(onMenuConfigChanged)
+
         .onKeybind(
             [](std::string_view moduleId,
                std::string_view key,
@@ -162,52 +132,17 @@ bool ExtraAttackPlaceMod::registerMenu() {
     return builder.registerModule();
 }
 
-// --------------------------------------------------
-// Keyboard Input
-// --------------------------------------------------
-
-bool ExtraAttackPlaceMod::onInput(
-    const pl::input::KeyEvent& event
-) {
-    return ExtraAttackPlaceMod::instance()
-        .handleKeyInput(event);
-}
-
-bool ExtraAttackPlaceMod::handleKeyInput(
-    const pl::input::KeyEvent& event
-) {
-    if (!mEnabled.load() || !event.isKeyDown)
-        return false;
-
-    if (event.keyCode == mPlaceKey.load()) {
-        performPlace();
-        return true;
-    }
-
-    // Numpad 8 is reserved for Attack.
-    // Attack execution intentionally omitted.
-
-    return false;
-}
-
-// --------------------------------------------------
 // Place / Use
-// --------------------------------------------------
 
 void ExtraAttackPlaceMod::performPlace() {
+
     if (!mEnabled.load())
         return;
 
     logInfo("Place key pressed");
 }
 
-// --------------------------------------------------
-// Config
-// --------------------------------------------------
-
-void ExtraAttackPlaceMod::saveConfig() {
-    // Config persistence will be connected separately.
-}
+// Config changes
 
 void ExtraAttackPlaceMod::onMenuToggle(
     std::string_view moduleId,
@@ -216,10 +151,8 @@ void ExtraAttackPlaceMod::onMenuToggle(
     if (moduleId != MODULE_ID)
         return;
 
-    if (enabled)
-        ExtraAttackPlaceMod::instance().enable();
-    else
-        ExtraAttackPlaceMod::instance().disable();
+    ExtraAttackPlaceMod::instance()
+        .mEnabled.store(enabled);
 }
 
 void ExtraAttackPlaceMod::onMenuConfigChanged(
