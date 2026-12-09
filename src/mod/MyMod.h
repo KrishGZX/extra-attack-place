@@ -7,7 +7,7 @@
 
 #include <pl/Mod.hpp>
 #include <pl/Input.hpp>
-#include <pl/ModMenu.hpp>
+#include <pl/Config.hpp>
 
 #include "mod/Config.h"
 
@@ -19,20 +19,22 @@ public:
 
     ExtraAttackPlaceMod();
 
+    [[nodiscard]]
+    ll::mod::NativeMod& getSelf() const {
+        return mSelf;
+    }
+
     bool load();
     bool enable();
     bool disable();
     bool unload();
 
 private:
-    ll::mod::NativeMod* mSelf{nullptr};
-
-    ModConfig mConfig{};
+    ll::mod::NativeMod& mSelf;
 
     std::optional<pl::config::ConfigFile<ModConfig>> mConfigFile;
 
     std::atomic<bool> mEnabled{false};
-
     std::atomic<int> mAttackKey{0};
     std::atomic<int> mPlaceKey{0};
 
@@ -58,4 +60,4 @@ private:
     );
 };
 
-} // namespace extra_attack_place
+}
