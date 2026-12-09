@@ -32,6 +32,8 @@ public:
 private:
     ll::mod::NativeMod& mSelf;
 
+    ModConfig mConfig{};
+
     std::optional<pl::config::ConfigFile<ModConfig>> mConfigFile;
 
     std::atomic<bool> mEnabled{false};
@@ -60,4 +62,4 @@ private:
     );
 };
 
-}
+} // namespace extra_attack_place
