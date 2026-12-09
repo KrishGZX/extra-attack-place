@@ -1,5 +1,7 @@
+
 #include "mod/MyMod.h"
 
-#include <pl/Mod.hpp>
-
-PL_REGISTER_MOD(clange_me::ClangeMeMod, clange_me::ClangeMeMod::instance());
+PL_REGISTER_MOD(
+    extra_attack_place::ExtraAttackPlaceMod,
+    extra_attack_place::ExtraAttackPlaceMod::instance()
+);
